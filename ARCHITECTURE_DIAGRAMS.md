@@ -36,7 +36,7 @@ flowchart TB
         REST["Commerce REST API (/api/auth, /api/profile, /api/restaurants, /api/cart, /api/orders, /api/eval/token, /api/chat)"]
         MCP_SRV["Twiggy MCP Server (/mcp · mcp>=2 MCPServer · Stateless Streamable HTTP · 8 Typed Tools)"]
         LG["Genie Agent (7-Node LangGraph + Pydantic v2 · gemini-3.5-flash-lite + Fallback)"]
-        SIM["Order Simulator (asyncio worker · polls only while orders are active · FOR UPDATE SKIP LOCKED)"]
+        SIM["Order Simulator (asyncio worker · sleeps until the next order is due · FOR UPDATE SKIP LOCKED)"]
         SSE_HUB["In-Memory SSE Hub (asyncio.Queue · Single Instance)"]
         SVC["Services (auth, catalog, cart, order, memory, audit)"]
     end
@@ -398,15 +398,15 @@ sequenceDiagram
     autonumber
     participant UI as Next.js Web App
     participant SSE as GET /api/orders/{id}/stream
-    participant SIM as asyncio Simulator Worker (3s tick)
+    participant SIM as asyncio Simulator Worker
     participant DB as PostgreSQL
 
     UI->>SSE: Open SSE stream (Bearer auth)
     SSE->>DB: Verify order.user_id == auth_user.id (else 404)
     SSE-->>UI: event: status {status:"PLACED", eta_minutes, timeline}
 
-    Note over SIM,DB: Idle with no DB polling when no orders are active, place_order wakes it
-    loop Every 3s tick while orders are active
+    Note over SIM,DB: No DB polling. It sleeps until the next due time, and placing or cancelling wakes it
+    loop Each time an order is due
         SIM->>DB: SELECT ... WHERE next_transition_at <= NOW() AND status NOT IN ('DELIVERED','CANCELLED') FOR UPDATE SKIP LOCKED
         SIM->>DB: Advance status + INSERT order_events + set next_transition_at
         SIM->>SSE: Publish via in-memory asyncio.Queue hub

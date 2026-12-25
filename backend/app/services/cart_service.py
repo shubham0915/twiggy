@@ -103,6 +103,24 @@ async def cart_response(
     )
 
 
+async def view_cart(session: AsyncSession, user: User, fees: FeePolicy) -> CartResponse:
+    cart = (await session.scalars(select(Cart).where(Cart.user_id == user.id))).one()
+    return await cart_response(session, user, cart, fees)
+
+
+async def clear_cart(session: AsyncSession, user: User, fees: FeePolicy) -> CartResponse:
+    """Empty the cart. Allergens and diet stated in chat stay active."""
+    cart = await lock_cart(session, user)
+    await session.execute(delete(CartItem).where(CartItem.cart_id == cart.id))
+    cart.restaurant_id = None
+    cart.session_budget = None
+    cart.version += 1
+    await session.flush()
+    response = await cart_response(session, user, cart, fees)
+    await session.commit()
+    return response
+
+
 async def _save_session_limits(
     session: AsyncSession,
     user: User,

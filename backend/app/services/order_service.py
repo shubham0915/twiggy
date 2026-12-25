@@ -14,9 +14,21 @@ from app.core.confirmation import (
     new_confirmation_id,
 )
 from app.core.errors import DomainError, ErrorCode
+from app.core.order_lifecycle import (
+    MESSAGES,
+    OrderStatus,
+    can_cancel,
+    is_finished,
+)
 from app.core.pricing import FeePolicy, Totals
 from app.db.models import Cart, CartItem, Order, OrderConfirmation, OrderEvent, Restaurant, User
-from app.schemas.order import PlaceOrderResponse, PreviewResponse
+from app.schemas.order import (
+    OrderItem,
+    OrderResponse,
+    PlaceOrderResponse,
+    PreviewResponse,
+    TimelineEvent,
+)
 from app.services import cart_service
 from app.services.guardrails import Limits, check_budget, check_dish, check_restaurant
 
@@ -121,6 +133,7 @@ async def place_order(
     user: User,
     fees: FeePolicy,
     *,
+    stage_seconds: int,
     confirmation_id: str,
     confirm_high_value: bool = False,
 ) -> PlaceOrderResponse:
@@ -178,7 +191,8 @@ async def place_order(
         user_id=user.id,
         restaurant_id=checked.restaurant.id,
         confirmation_id=confirmation.id,
-        status="PLACED",
+        status=OrderStatus.PLACED,
+        next_transition_at=now + timedelta(seconds=stage_seconds),
         items_snapshot=[
             line.model_dump(exclude={"block_reasons"})
             for line in cart_service.cart_lines(checked.items, checked.limits)
@@ -193,7 +207,11 @@ async def place_order(
     )
     session.add(order)
     await session.flush()
-    session.add(OrderEvent(order_id=order.id, status="PLACED", message="Order placed"))
+    session.add(
+        OrderEvent(
+            order_id=order.id, status=OrderStatus.PLACED, message=MESSAGES[OrderStatus.PLACED]
+        )
+    )
 
     await session.execute(delete(CartItem).where(CartItem.cart_id == cart.id))
     cart.restaurant_id = None
@@ -203,3 +221,81 @@ async def place_order(
     cart.version += 1
     await session.commit()
     return _place_response(order, replay=False)
+
+
+async def _order_response(session: AsyncSession, order: Order) -> OrderResponse:
+    restaurant = await session.get_one(Restaurant, order.restaurant_id)
+    events = await session.scalars(
+        select(OrderEvent).where(OrderEvent.order_id == order.id).order_by(OrderEvent.created_at)
+    )
+    status = OrderStatus(order.status)
+    return OrderResponse(
+        order_id=order.id,
+        status=status,
+        restaurant_id=order.restaurant_id,
+        restaurant_name=restaurant.name,
+        items=[OrderItem.model_validate(item) for item in order.items_snapshot],
+        payable_total=order.payable_total,
+        eta_minutes=order.eta_minutes,
+        delivery_address=order.address_snapshot,
+        placed_at=order.created_at,
+        timeline=[
+            TimelineEvent(status=e.status, message=e.message, at=e.created_at) for e in events
+        ],
+        can_cancel=can_cancel(status),
+        is_finished=is_finished(status),
+        cancel_reason=order.cancel_reason,
+    )
+
+
+async def track_order(
+    session: AsyncSession, user: User, order_id: str | None = None
+) -> OrderResponse:
+    """One order, or by default the newest active one, or else the newest."""
+    query = select(Order).where(Order.user_id == user.id)
+    if order_id:
+        query = query.where(Order.id == order_id)
+    else:
+        # Finished orders have no next transition.
+        query = query.order_by(Order.next_transition_at.is_(None), Order.created_at.desc())
+    order = await session.scalar(query.limit(1))
+    if order is None:
+        raise DomainError(ErrorCode.ORDER_NOT_FOUND, "No such order for this user.")
+    return await _order_response(session, order)
+
+
+async def list_orders(session: AsyncSession, user: User, limit: int) -> list[OrderResponse]:
+    orders = await session.scalars(
+        select(Order).where(Order.user_id == user.id).order_by(Order.created_at.desc()).limit(limit)
+    )
+    return [await _order_response(session, order) for order in orders.all()]
+
+
+async def cancel_order(
+    session: AsyncSession, user: User, order_id: str, reason: str | None = None
+) -> OrderResponse:
+    # The row lock means a cancel and a simulator step cannot both win.
+    order = await session.scalar(
+        select(Order).where(Order.id == order_id, Order.user_id == user.id).with_for_update()
+    )
+    if order is None:
+        raise DomainError(ErrorCode.ORDER_NOT_FOUND, "No such order for this user.")
+    status = OrderStatus(order.status)
+    if status is not OrderStatus.CANCELLED:
+        if not can_cancel(status):
+            raise DomainError(
+                ErrorCode.CANCELLATION_NOT_ALLOWED,
+                f"The order is already {status} and can no longer be cancelled.",
+            )
+        order.status = OrderStatus.CANCELLED
+        order.cancel_reason = reason
+        order.next_transition_at = None
+        session.add(
+            OrderEvent(
+                order_id=order.id,
+                status=OrderStatus.CANCELLED,
+                message=MESSAGES[OrderStatus.CANCELLED],
+            )
+        )
+        await session.commit()
+    return await _order_response(session, order)

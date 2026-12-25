@@ -10,6 +10,8 @@ import subprocess
 import sys
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
+from uuid import uuid4
 
 import httpx2
 import pytest
@@ -17,8 +19,10 @@ import uvicorn
 from dotenv import dotenv_values
 from mcp.client.client import Client
 from mcp.client.streamable_http import streamable_http_client
+from sqlalchemy import update
 
 from app.config import REPO_ROOT, Settings
+from app.db.models import Order
 from app.db.session import create_engine, create_session_factory
 from app.main import create_app
 
@@ -51,27 +55,37 @@ async def sessions(database_url):
 
 
 @pytest.fixture(scope="session")
-async def base_url(database_url) -> AsyncIterator[str]:
+def unused_port() -> int:
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
-        port = probe.getsockname()[1]
-    url = f"http://127.0.0.1:{port}"
+        return probe.getsockname()[1]
+
+
+@pytest.fixture(scope="session")
+def app(database_url, unused_port):
     settings = Settings(
         _env_file=None,
         database_url=database_url,
-        public_base_url=url,
-        allowed_hosts=[f"127.0.0.1:{port}"],
+        public_base_url=f"http://127.0.0.1:{unused_port}",
+        allowed_hosts=[],
         allowed_origins=["http://allowed.test"],
+        # Long enough that orders only move when a test asks for it.
+        order_stage_seconds=3600,
     )
+    return create_app(settings)
+
+
+@pytest.fixture(scope="session")
+async def base_url(app, unused_port) -> AsyncIterator[str]:
     server = uvicorn.Server(
-        uvicorn.Config(create_app(settings), port=port, log_level="warning", lifespan="on")
+        uvicorn.Config(app, port=unused_port, log_level="warning", lifespan="on")
     )
     task = asyncio.create_task(server.serve())
     while not server.started:
         if task.done():
             task.result()
         await asyncio.sleep(0.02)
-    yield url
+    yield f"http://127.0.0.1:{unused_port}"
     server.should_exit = True
     await task
 
@@ -127,3 +141,41 @@ def connect(base_url, mint):
                 yield Agent(client)
 
     return _connect
+
+
+@pytest.fixture
+def make_due(app, sessions):
+    """Make one order's next stage due now, and wake the simulator."""
+
+    async def _make_due(order_id: str) -> None:
+        async with sessions() as session:
+            await session.execute(
+                update(Order)
+                .where(Order.id == order_id)
+                .values(next_transition_at=datetime.now(UTC))
+            )
+            await session.commit()
+        app.state.hub.schedule_changed.set()
+
+    return _make_due
+
+
+@pytest.fixture
+def signup(http):
+    """Create an account and return (auth headers, email)."""
+
+    async def _signup(**changes) -> tuple[dict[str, str], str]:
+        body = {
+            "email": f"{uuid4().hex}@example.com",
+            "password": "correct horse",
+            "name": "Asha",
+            "diet": "veg",
+            "allergens": [],
+            "city": "Bengaluru",
+            "address": "12 MG Road",
+        } | changes
+        response = await http.post("/api/auth/signup", json=body)
+        assert response.status_code == 201, response.text
+        return {"Authorization": f"Bearer {response.json()['token']}"}, body["email"]
+
+    return _signup

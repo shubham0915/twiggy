@@ -16,4 +16,4 @@ USER twiggy
 
 # Migrate on start: Render's free plan has no pre-deploy step, and there is only one instance.
 # One worker: live order updates use an in-process hub.
-CMD ["sh", "-c", "alembic upgrade head && exec uvicorn app.asgi:app --host 0.0.0.0 --port ${PORT:-8000} --workers 1 --proxy-headers --forwarded-allow-ips='*'"]
+CMD ["sh", "-c", "alembic upgrade head && exec uvicorn app.asgi:app --host 0.0.0.0 --port ${PORT:-8000} --workers 1 --timeout-graceful-shutdown 10 --proxy-headers --forwarded-allow-ips='*'"]

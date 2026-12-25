@@ -1,4 +1,8 @@
-from pydantic import BaseModel
+from typing import Literal
+
+from pydantic import BaseModel, Field
+
+from app.core.diet import Diet
 
 
 class CartLine(BaseModel):
@@ -36,3 +40,17 @@ class CartResponse(TotalsOut):
     over_budget_by: int
     requires_high_value_ack: bool
     cart_version: int
+
+
+class AddItemRequest(BaseModel):
+    dish_id: str
+    quantity: int = Field(default=1, ge=0, le=50)
+    mode: Literal["add", "set"] = "add"
+    replace_cart: bool = False
+    session_allergens: list[str] = Field(default_factory=list, max_length=50)
+    session_diet: Diet | None = None
+    session_budget: int | None = Field(default=None, gt=0)
+
+
+class SetQuantityRequest(BaseModel):
+    quantity: int = Field(ge=0, le=50)

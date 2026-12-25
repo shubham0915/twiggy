@@ -7,6 +7,8 @@ from urllib.parse import urlsplit
 from pydantic import AliasChoices, Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from app.core.pricing import FeePolicy
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -27,12 +29,19 @@ class Settings(BaseSettings):
     allowed_origins: list[str] = ["http://localhost:3000"]
 
     eval_token_ttl_hours: int = Field(default=24, gt=0)
+    web_token_ttl_hours: int = Field(default=24 * 7, gt=0)
     confirmation_ttl_seconds: int = Field(default=300, gt=0)
+    # Orders can be cancelled during the first two stages.
+    order_stage_seconds: int = Field(default=60, gt=0)
 
     # The dataset has no fees, so totals equal dish prices unless these are set.
     delivery_fee: int = Field(default=0, ge=0)
     packaging_fee: int = Field(default=0, ge=0)
     gst_rate: float = Field(default=0.0, ge=0, le=1)
+
+    @property
+    def fees(self) -> FeePolicy:
+        return FeePolicy(self.delivery_fee, self.packaging_fee, self.gst_rate)
 
     @property
     def trusted_hosts(self) -> list[str]:

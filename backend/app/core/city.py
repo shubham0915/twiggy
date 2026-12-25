@@ -1,6 +1,9 @@
 """Supported cities. Centres are the mean restaurant position per city in the dataset."""
 
 from app.core.errors import DomainError, ErrorCode
+from app.core.eta import distance_km
+
+MAX_KM_FROM_CENTRE = 40.0
 
 CITY_CENTRES: dict[str, tuple[float, float]] = {
     "Bengaluru": (12.96801, 77.5871),
@@ -23,3 +26,13 @@ def normalize_city(value: str) -> str:
             ErrorCode.UNKNOWN_CITY,
             f"Twiggy does not serve '{value}'. Cities: {', '.join(CITY_CENTRES)}.",
         ) from None
+
+
+def resolve_location(city: str, lat: float | None, lng: float | None) -> tuple[float, float]:
+    """Use the given position if it is really in the city, or the city centre if none is given."""
+    centre = CITY_CENTRES[city]
+    if lat is None or lng is None:
+        return centre
+    if distance_km(lat, lng, *centre) > MAX_KM_FROM_CENTRE:
+        raise DomainError(ErrorCode.INVALID_LOCATION, f"That position is not in {city}.")
+    return lat, lng

@@ -3,9 +3,13 @@ async def test_tools_have_typed_schemas(connect):
         tools = (await agent.client.list_tools()).tools
     assert {t.name for t in tools} == {
         "search_restaurants",
+        "get_menu",
         "add_to_cart",
+        "view_cart",
         "preview_order",
         "place_order",
+        "track_order",
+        "cancel_order",
     }
     assert all(t.input_schema and t.output_schema for t in tools)
 

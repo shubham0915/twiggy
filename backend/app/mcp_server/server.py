@@ -9,6 +9,7 @@ from app.config import Settings
 from app.db.session import SessionFactory
 from app.mcp_server.auth import DatabaseTokenVerifier
 from app.mcp_server.tools import register_tools
+from app.simulator.hub import OrderHub
 
 INSTRUCTIONS = (
     "Order food from Twiggy. Search, add dishes by id, call preview_order, show the preview, "
@@ -17,7 +18,9 @@ INSTRUCTIONS = (
 )
 
 
-def build_mcp(sessions: SessionFactory, settings: Settings) -> tuple[MCPServer, Starlette]:
+def build_mcp(
+    sessions: SessionFactory, settings: Settings, hub: OrderHub
+) -> tuple[MCPServer, Starlette]:
     server = MCPServer(
         "twiggy",
         title="Twiggy",
@@ -31,7 +34,7 @@ def build_mcp(sessions: SessionFactory, settings: Settings) -> tuple[MCPServer, 
             validate_token_resource=False,
         ),
     )
-    register_tools(server, sessions, settings)
+    register_tools(server, sessions, settings, hub)
     http_app = server.streamable_http_app(
         stateless_http=True,
         json_response=True,

@@ -2,58 +2,76 @@
 
 import re
 from collections import defaultdict
-from dataclasses import dataclass
+from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.city import normalize_city
 from app.core.diet import normalize_allergens
+from app.core.errors import DomainError, ErrorCode
 from app.core.eta import distance_km, eta_minutes
 from app.db.models import Cart, Dish, Restaurant, User
-from app.schemas.catalog import DishSummary, RestaurantResult, SearchMeta, SearchResponse
-from app.services.guardrails import Limits
+from app.schemas.catalog import (
+    DishFilters,
+    DishSummary,
+    MenuDish,
+    MenuFilters,
+    MenuResponse,
+    RestaurantResult,
+    SearchFilters,
+    SearchMeta,
+    SearchResponse,
+)
+from app.services.guardrails import Limits, check_restaurant
 
 SAMPLE_DISHES = 5
 
 
-@dataclass(frozen=True, slots=True, kw_only=True)
-class SearchFilters:
-    query: str | None = None
-    city: str | None = None
-    cuisine: str | None = None
-    veg_only: bool = False
-    jain_only: bool = False
-    max_price: int | None = None
-    min_spice: int | None = None
-    max_spice: int | None = None
-    min_rating: float | None = None
-    max_eta_minutes: int | None = None
-    exclude_allergens: tuple[str, ...] = ()
-    include_closed: bool = True
-    limit: int = 10
-
-    @property
-    def filters_dishes(self) -> bool:
-        return (
-            self.veg_only
-            or self.jain_only
-            or bool(self.exclude_allergens)
-            or any(
-                value is not None
-                for value in (self.max_price, self.min_spice, self.max_spice, self.max_eta_minutes)
+def _filters_dishes(filters: SearchFilters) -> bool:
+    return (
+        filters.veg_only
+        or filters.jain_only
+        or bool(filters.exclude_allergens)
+        or any(
+            value is not None
+            for value in (
+                filters.max_price,
+                filters.min_spice,
+                filters.max_spice,
+                filters.max_eta_minutes,
             )
         )
+    )
 
-    def matches_dish(self, dish: Dish, eta: int | None) -> bool:
-        return (
-            (not self.veg_only or dish.veg_type == "veg")
-            and (not self.jain_only or dish.jain_friendly)
-            and (self.max_price is None or dish.price <= self.max_price)
-            and (self.min_spice is None or dish.spice_level >= self.min_spice)
-            and (self.max_spice is None or dish.spice_level <= self.max_spice)
-            and (self.max_eta_minutes is None or (eta is not None and eta <= self.max_eta_minutes))
-        )
+
+def _matches_dish(filters: DishFilters, dish: Dish) -> bool:
+    return (
+        (not filters.veg_only or dish.veg_type == "veg")
+        and (not filters.jain_only or dish.jain_friendly)
+        and (filters.max_price is None or dish.price <= filters.max_price)
+        and (filters.min_spice is None or dish.spice_level >= filters.min_spice)
+        and (filters.max_spice is None or dish.spice_level <= filters.max_spice)
+    )
+
+
+def _dish_fields(dish: Dish, eta: int | None) -> dict[str, Any]:
+    return {
+        "dish_id": dish.id,
+        "name": dish.name,
+        "price": dish.price,
+        "veg_type": dish.veg_type,
+        "jain_friendly": dish.jain_friendly,
+        "spice_level": dish.spice_level,
+        "allergens": dish.allergens,
+        "rating": dish.rating,
+        "eta_minutes": eta,
+    }
+
+
+def _in_time(filters: SearchFilters, eta: int | None) -> bool:
+    limit = filters.max_eta_minutes
+    return limit is None or (eta is not None and eta <= limit)
 
 
 def _words(text: str) -> list[str]:
@@ -110,11 +128,12 @@ async def search_restaurants(
             for dish in menus[restaurant.id]
             if restaurant.is_open  # a closed restaurant is listed, but offers no dishes
             and (named or _text_matches(query_words, dish.name))
-            and filters.matches_dish(dish, dish_eta(dish))
+            and _matches_dish(filters, dish)
+            and _in_time(filters, dish_eta(dish))
         ]
         safe = [dish for dish in matching if not limits.violations(dish)]
         blocked_matches += len(matching) - len(safe)
-        if not safe and (filters.filters_dishes or not named):
+        if not safe and (_filters_dishes(filters) or not named):
             continue
 
         safe.sort(key=lambda dish: (-dish.rating, dish.price, dish.id))
@@ -132,17 +151,7 @@ async def search_restaurants(
                 eta_minutes=min(etas, default=None),
                 safe_matching_dish_count=len(safe),
                 sample_safe_dishes=[
-                    DishSummary(
-                        dish_id=dish.id,
-                        name=dish.name,
-                        price=dish.price,
-                        veg_type=dish.veg_type,
-                        jain_friendly=dish.jain_friendly,
-                        spice_level=dish.spice_level,
-                        allergens=dish.allergens,
-                        rating=dish.rating,
-                        eta_minutes=dish_eta(dish),
-                    )
+                    DishSummary(**_dish_fields(dish, dish_eta(dish)))
                     for dish in safe[:SAMPLE_DISHES]
                 ],
             )
@@ -173,3 +182,50 @@ def _note(user: User, city: str, *, found: bool, blocked: int) -> str | None:
             "Say so and offer a safe alternative."
         )
     return f"Nothing in {city} matches. Say so and suggest relaxing a filter."
+
+
+async def get_menu(
+    session: AsyncSession, user: User, restaurant_id: str, filters: MenuFilters
+) -> MenuResponse:
+    """A restaurant's dishes, each marked safe or not for this user."""
+    restaurant = await session.get(Restaurant, restaurant_id)
+    if restaurant is None:
+        raise DomainError(
+            ErrorCode.RESTAURANT_NOT_FOUND, f"No restaurant has the id '{restaurant_id}'."
+        )
+    try:
+        check_restaurant(user, restaurant)
+        order_block_reason = None
+    except DomainError as error:
+        order_block_reason = str(error)
+
+    cart = (await session.scalars(select(Cart).where(Cart.user_id == user.id))).one()
+    limits = Limits.for_user(user, cart, normalize_allergens(filters.exclude_allergens))
+    km = distance_km(restaurant.lat, restaurant.lng, user.lat, user.lng)
+    search_words = _words(filters.search or "")
+
+    dishes = []
+    for dish in await session.scalars(
+        select(Dish).where(Dish.restaurant_id == restaurant.id).order_by(Dish.id)
+    ):
+        if not (_matches_dish(filters, dish) and _text_matches(search_words, dish.name)):
+            continue
+        reasons = [str(error) for error in limits.violations(dish)]
+        if filters.only_safe and reasons:
+            continue
+        eta = eta_minutes(dish.prep_minutes, km) if order_block_reason is None else None
+        dishes.append(
+            MenuDish(**_dish_fields(dish, eta), safe_for_user=not reasons, block_reasons=reasons)
+        )
+    return MenuResponse(
+        restaurant_id=restaurant.id,
+        name=restaurant.name,
+        city=restaurant.city,
+        cuisine=restaurant.cuisine,
+        rating=restaurant.rating,
+        open_hours=restaurant.open_hours,
+        is_open=restaurant.is_open,
+        can_order=order_block_reason is None,
+        order_block_reason=order_block_reason,
+        dishes=dishes,
+    )

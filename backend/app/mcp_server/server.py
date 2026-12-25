@@ -36,7 +36,7 @@ def build_mcp(sessions: SessionFactory, settings: Settings) -> tuple[MCPServer, 
         stateless_http=True,
         json_response=True,
         transport_security=TransportSecuritySettings(
-            allowed_hosts=settings.allowed_hosts, allowed_origins=settings.allowed_origins
+            allowed_hosts=settings.trusted_hosts, allowed_origins=settings.allowed_origins
         ),
     )
     return server, http_app

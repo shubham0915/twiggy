@@ -59,6 +59,15 @@ uv run python -m app.db.seed  # safe to re-run
 uv run uvicorn app.asgi:app --reload
 ```
 
+## Deploy
+
+[render.yaml](render.yaml) describes the Render service. Create a Blueprint from this repo and enter
+`DATABASE_URL` when asked. The container applies migrations when it starts. Seed a new database once
+from your machine with `uv run python -m app.db.seed`.
+
+Render's free plan sleeps after 15 minutes without traffic. A monitor calling `/health` every
+10 minutes keeps it awake.
+
 ## Test
 
 ```bash

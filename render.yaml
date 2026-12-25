@@ -1,0 +1,21 @@
+# Render Blueprint: https://render.com/docs/blueprint-spec
+services:
+  - type: web
+    name: twiggy-genie-api
+    runtime: docker
+    plan: free
+    region: singapore # same region as the Neon database
+    dockerfilePath: ./backend/Dockerfile
+    dockerContext: .
+    healthCheckPath: /health # must not touch the database, so Neon can sleep
+    autoDeployTrigger: commit
+    buildFilter:
+      paths:
+        - backend/**
+        - data/**
+        - render.yaml
+      ignoredPaths:
+        - backend/tests/**
+    envVars:
+      - key: DATABASE_URL
+        sync: false # secret: entered in the Render dashboard

@@ -423,7 +423,7 @@ sequenceDiagram
 ```mermaid
 flowchart LR
     CLIENT["Browser / Eval Harness / Claude Desktop / Cursor"] -->|"HTTPS"| VERCEL["Vercel (Next.js App Router + Tailwind)"]
-    VERCEL -->|"REST + SSE Streaming"| API_HOST["Railway, always on (Docker · Python 3.12 · Uvicorn --workers 1 · ALLOWED_HOSTS + ALLOWED_ORIGINS)"]
+    VERCEL -->|"REST + SSE Streaming"| API_HOST["Render, Singapore (Docker · Python 3.12 · Uvicorn --workers 1 · ALLOWED_HOSTS + ALLOWED_ORIGINS)"]
     CLIENT -->|"Direct /mcp & /api/eval/token"| API_HOST
     API_HOST -->|"Pooled SSL (asyncpg, statement_cache_size=0)"| NEON["Neon PostgreSQL"]
     API_HOST -->|"Tool Calls + Stream"| LLM["gemini-3.5-flash-lite (Fallback: OpenRouter / Groq)"]

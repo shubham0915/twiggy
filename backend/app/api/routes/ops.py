@@ -7,7 +7,7 @@ from app.db.models import Dish
 router = APIRouter(tags=["ops"])
 
 
-@router.get("/health")
+@router.api_route("/health", methods=["GET", "HEAD"])  # uptime monitors often send HEAD
 async def health() -> dict[str, str]:
     """The process is up."""
     return {"status": "ok"}

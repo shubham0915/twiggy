@@ -20,6 +20,7 @@ ACCEPT = {"Accept": "application/json, text/event-stream"}
 
 async def test_health_and_ready(http):
     assert (await http.get("/health")).json() == {"status": "ok"}
+    assert (await http.head("/health")).status_code == 200
     assert (await http.get("/ready")).json() == {"status": "ready"}
 
 

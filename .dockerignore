@@ -1,0 +1,8 @@
+**
+!backend/app
+!backend/alembic
+!backend/alembic.ini
+!backend/pyproject.toml
+!backend/uv.lock
+!data/twiggy_genie_v1
+**/__pycache__
